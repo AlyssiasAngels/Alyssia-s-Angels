@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import CommentsSection from "../components/CommentsSection";
 import { api, fmtUSD, imageUrl, CATEGORY_IMAGES } from "../lib/api";
 import { Progress } from "../components/ui/progress";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { Heart, ExternalLink, Clock, ShieldCheck } from "lucide-react";
+import { Heart, Clock, ShieldCheck } from "lucide-react";
 
 export default function CampaignDetail() {
   const { id } = useParams();
@@ -43,7 +44,7 @@ export default function CampaignDetail() {
     (Number(campaign.current_balance_gross || 0) / Number(campaign.goal_amount || 1)) * 100
   );
   const img = imageUrl(campaign.image_url) || CATEGORY_IMAGES[campaign.category];
-  const isActive = campaign.status === "Active" && !!campaign.paypal_button_url;
+  const isActive = campaign.status === "Active";
 
   return (
     <div className="min-h-screen bg-background">
@@ -139,16 +140,13 @@ export default function CampaignDetail() {
 
                 <div className="mt-6 space-y-3">
                   {isActive ? (
-                    <a
-                      href={campaign.paypal_button_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <Link
+                      to={`/donate/${campaign.id}`}
                       data-testid="donate-paypal-button"
                       className="flex items-center justify-center gap-2 w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl px-6 py-4 transition-colors"
                     >
                       <Heart className="h-4 w-4" /> Donate via PayPal
-                      <ExternalLink className="h-4 w-4 ml-1" />
-                    </a>
+                    </Link>
                   ) : (
                     <Button
                       disabled

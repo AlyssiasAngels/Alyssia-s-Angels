@@ -16,19 +16,28 @@ export default function Navbar() {
             <Heart className="h-5 w-5 text-emerald-300" strokeWidth={2.5} />
           </span>
           <div className="flex flex-col leading-none">
-            <span className="font-heading font-bold text-lg text-blue-900 tracking-tight">Ledger</span>
+            <span className="font-heading font-bold text-lg text-blue-900 tracking-tight">
+              Alyssia&apos;s Angels
+            </span>
             <span className="text-[10px] uppercase tracking-[0.18em] text-emerald-600 font-semibold">
-              Crowdfunding
+              Community fundraising
             </span>
           </div>
         </Link>
-        <nav className="flex items-center gap-2 sm:gap-3">
+        <nav className="flex items-center gap-1 sm:gap-2">
           <Link
             to="/discover"
-            className="hidden sm:inline-flex text-sm font-medium text-slate-700 hover:text-blue-900 px-3 py-2 rounded-lg"
+            className="hidden md:inline-flex text-sm font-medium text-slate-700 hover:text-blue-900 px-3 py-2 rounded-lg"
             data-testid="nav-discover-link"
           >
             Discover
+          </Link>
+          <Link
+            to="/fundraisers"
+            className="hidden md:inline-flex text-sm font-medium text-slate-700 hover:text-blue-900 px-3 py-2 rounded-lg"
+            data-testid="nav-fundraisers-link"
+          >
+            Fundraisers
           </Link>
           {user ? (
             <>
@@ -50,7 +59,7 @@ export default function Navbar() {
                 className="rounded-xl border-slate-200"
                 data-testid="nav-dashboard-button"
               >
-                Dashboard
+                My fundraisers
               </Button>
               <Button
                 size="sm"
@@ -58,7 +67,7 @@ export default function Navbar() {
                 className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white"
                 data-testid="nav-create-campaign-button"
               >
-                <Plus className="h-4 w-4 mr-1.5" /> Start campaign
+                <Plus className="h-4 w-4 mr-1.5" /> New
               </Button>
               <button
                 onClick={() => {

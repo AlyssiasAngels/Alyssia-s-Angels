@@ -40,7 +40,7 @@ export default function Login() {
           <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-blue-900 text-white">
             <Heart className="h-5 w-5 text-emerald-300" strokeWidth={2.5} />
           </span>
-          <div className="font-heading font-bold text-2xl text-blue-900">Ledger</div>
+          <div className="font-heading font-bold text-2xl text-blue-900">Alyssia&apos;s Angels</div>
         </Link>
         <div className="bg-white border border-slate-200 rounded-2xl p-8 shadow-sm">
           <h1 className="font-heading text-2xl font-semibold text-blue-900 mb-1">Welcome back</h1>

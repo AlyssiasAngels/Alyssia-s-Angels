@@ -15,6 +15,11 @@ import CreateCampaign from "./pages/CreateCampaign";
 import AdminPanel from "./pages/AdminPanel";
 import Kyc from "./pages/Kyc";
 import Terms from "./pages/Terms";
+import Donate from "./pages/Donate";
+import DonateReturn from "./pages/DonateReturn";
+import DonateCancel from "./pages/DonateCancel";
+import Fundraisers from "./pages/Fundraisers";
+import FundraiserDetail from "./pages/FundraiserDetail";
 
 function App() {
   return (
@@ -26,6 +31,11 @@ function App() {
             <Route path="/" element={<Landing />} />
             <Route path="/discover" element={<Discover />} />
             <Route path="/campaigns/:id" element={<CampaignDetail />} />
+            <Route path="/donate/return" element={<DonateReturn />} />
+            <Route path="/donate/cancel" element={<DonateCancel />} />
+            <Route path="/donate/:id" element={<Donate />} />
+            <Route path="/fundraisers" element={<Fundraisers />} />
+            <Route path="/fundraisers/:id" element={<FundraiserDetail />} />
             <Route path="/terms-of-service" element={<Terms />} />
             <Route path="/login" element={<Login />} />
             <Route path="/register" element={<Register />} />

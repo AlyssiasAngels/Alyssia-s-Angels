@@ -33,14 +33,14 @@ export default function Landing() {
                 </span>
               </div>
               <h1 className="font-heading text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-blue-900 leading-[1.05]">
-                Fund what matters.
+                Alyssia&apos;s Angels
                 <br />
-                <span className="text-emerald-600">Together.</span>
+                <span className="text-emerald-600">Fund what matters.</span>
               </h1>
               <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
-                Start a campaign for medical bills, memorials, education, or creative
-                projects. Every donation is tracked transparently — from the donor&apos;s
-                tap to your payout.
+                Community-powered fundraising inspired by NICU families. Start a campaign for
+                medical bills, memorials, education, or creative projects — every donation is
+                tracked transparently from PayPal to your payout.
               </p>
               <div className="flex flex-wrap items-center gap-3">
                 <Button

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import { Heart, ShieldCheck, AlertTriangle, Receipt, Scale, FileText } from "lucide-react";
 
-const PLATFORM = "Ledger Crowdfunding";
+const PLATFORM = "Alyssia's Angels";
 const LAST_UPDATED = "February 2026";
 
 export default function Terms() {

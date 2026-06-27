@@ -17,6 +17,7 @@ from typing import List, Optional
 
 import bcrypt
 import jwt
+import paypal_client
 from fastapi import (
     FastAPI,
     APIRouter,
@@ -61,6 +62,7 @@ RESEND_API_KEY = os.environ.get("RESEND_API_KEY")
 SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
 ADMIN_NOTIFICATION_EMAIL = os.environ.get("ADMIN_NOTIFICATION_EMAIL", "admin@platform.com")
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "")
+PLATFORM_NAME = os.environ.get("PLATFORM_NAME", "Alyssia's Angels")
 if RESEND_API_KEY:
     resend.api_key = RESEND_API_KEY
 
@@ -143,13 +145,13 @@ def _email_html_wrap(title: str, body_html: str, cta_text: Optional[str] = None,
       <tr><td align="center">
         <table width="560" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:32px;">
           <tr><td style="padding-bottom:12px;">
-            <span style="display:inline-block;background:#1E3A8A;color:#fff;font-weight:700;padding:6px 12px;border-radius:8px;font-size:12px;letter-spacing:2px;">LEDGER · CROWDFUNDING</span>
+            <span style="display:inline-block;background:#1E3A8A;color:#fff;font-weight:700;padding:6px 12px;border-radius:8px;font-size:12px;letter-spacing:2px;">{PLATFORM_NAME.upper()}</span>
           </td></tr>
           <tr><td><h1 style="color:#1E3A8A;font-size:22px;margin:8px 0 16px 0;">{title}</h1></td></tr>
           <tr><td style="color:#334155;font-size:14px;line-height:1.6;">{body_html}</td></tr>
           {cta}
           <tr><td style="padding-top:24px;border-top:1px solid #e2e8f0;color:#94a3b8;font-size:12px;">
-            You're receiving this because you have activity on Ledger Crowdfunding.
+            You're receiving this because you have activity on {PLATFORM_NAME}.
           </td></tr>
         </table>
       </td></tr>
@@ -278,6 +280,16 @@ class CommentIn(BaseModel):
     display_name: Optional[str] = None  # Used only for anonymous (no token)
 
 
+class DonateCreateIn(BaseModel):
+    campaign_id: str
+    amount: float
+    donor_name: Optional[str] = "Anonymous"
+
+
+class DonateCaptureIn(BaseModel):
+    order_id: str
+
+
 # ---------- Object Storage ----------
 def init_storage() -> Optional[str]:
     global storage_key
@@ -367,9 +379,7 @@ async def register(body: RegisterIn):
 @api.post("/auth/login")
 async def login(body: LoginIn, request: Request):
     email = body.email.lower().strip()
-    fwd = request.headers.get("x-forwarded-for", "")
-    ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "unknown")
-    # Key brute-force on email (with IP suffix) so attempts aren't split across ingress pods
+    # Key brute-force on email so attempts aren't split across ingress pods
     ident = f"email:{email}"
 
     # Check lockout
@@ -528,7 +538,7 @@ async def create_campaign(body: CampaignCreateIn, user: dict = Depends(get_curre
         "current_balance_gross": 0.0,
         "current_balance_net": 0.0,
         "available_for_payout": 0.0,
-        "status": "Pending",  # Active once admin assigns PayPal URL
+        "status": "Active",
         "paypal_button_url": None,
         "image_url": body.image_url,
         "created_at": now_iso(),
@@ -571,6 +581,57 @@ async def get_campaign(campaign_id: str):
     if not c:
         raise HTTPException(status_code=404, detail="Campaign not found")
     return c
+
+
+@api.get("/fundraisers")
+async def list_fundraisers():
+    """Public directory of creators (users) with at least one active campaign."""
+    pipeline = [
+        {"$match": {"status": {"$in": ["Active", "Completed"]}}},
+        {
+            "$group": {
+                "_id": "$user_id",
+                "creator_name": {"$first": "$creator_name"},
+                "campaigns_count": {"$sum": 1},
+                "total_raised": {"$sum": "$current_balance_gross"},
+                "campaign_titles": {"$push": "$title"},
+                "categories": {"$addToSet": "$category"},
+                "latest_campaign_at": {"$max": "$created_at"},
+                "first_image": {"$first": "$image_url"},
+            }
+        },
+        {"$sort": {"total_raised": -1}},
+        {"$limit": 200},
+    ]
+    items = await db.campaigns.aggregate(pipeline).to_list(200)
+    out = []
+    for it in items:
+        out.append(
+            {
+                "user_id": it["_id"],
+                "creator_name": it.get("creator_name") or "Anonymous Fundraiser",
+                "campaigns_count": it.get("campaigns_count", 0),
+                "total_raised": d2(it.get("total_raised", 0)),
+                "campaign_titles": it.get("campaign_titles", [])[:3],
+                "categories": it.get("categories", []),
+                "latest_campaign_at": it.get("latest_campaign_at"),
+                "first_image": it.get("first_image"),
+            }
+        )
+    return out
+
+
+@api.get("/fundraisers/{user_id}/campaigns")
+async def get_fundraiser_campaigns(user_id: str):
+    items = (
+        await db.campaigns.find(
+            {"user_id": user_id, "status": {"$in": ["Active", "Completed"]}},
+            {"_id": 0},
+        )
+        .sort("created_at", -1)
+        .to_list(200)
+    )
+    return items
 
 
 @api.get("/campaigns/{campaign_id}/donations")
@@ -773,7 +834,7 @@ async def request_payout(body: PayoutRequestIn, user: dict = Depends(get_current
         "Review in admin panel",
         link,
     )
-    schedule_email(ADMIN_NOTIFICATION_EMAIL, "New payout request on Ledger", admin_html)
+    schedule_email(ADMIN_NOTIFICATION_EMAIL, f"New payout request on {PLATFORM_NAME}", admin_html)
 
     return payout
 
@@ -883,6 +944,136 @@ async def dashboard_summary(user: dict = Depends(get_current_user)):
         "available_for_payout": d2(available),
         "pending_payouts": pending,
     }
+
+
+# ---------- Donations via PayPal API ----------
+@api.post("/donate/create")
+async def donate_create(body: DonateCreateIn):
+    if body.amount < 5:
+        raise HTTPException(status_code=400, detail="Minimum donation is $5")
+    c = await db.campaigns.find_one({"id": body.campaign_id})
+    if not c:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    if c.get("status") not in {"Active"}:
+        raise HTTPException(status_code=400, detail="Campaign is not accepting donations")
+
+    base = FRONTEND_URL.rstrip("/")
+    return_url = f"{base}/donate/return?campaign_id={body.campaign_id}"
+    cancel_url = f"{base}/donate/cancel?campaign_id={body.campaign_id}"
+
+    try:
+        order = paypal_client.create_order(
+            amount=d2(body.amount),
+            campaign_id=body.campaign_id,
+            campaign_title=c["title"],
+            return_url=return_url,
+            cancel_url=cancel_url,
+            brand_name=PLATFORM_NAME,
+        )
+    except Exception as e:
+        logger.error(f"PayPal create_order error: {e}")
+        raise HTTPException(status_code=502, detail="PayPal could not create order. Please try again.")
+
+    approval = paypal_client.find_approval_url(order)
+    if not approval:
+        raise HTTPException(status_code=502, detail="PayPal did not return an approval URL")
+
+    # Persist intent
+    await db.donation_orders.insert_one(
+        {
+            "order_id": order.get("id"),
+            "campaign_id": body.campaign_id,
+            "amount": d2(body.amount),
+            "donor_name": (body.donor_name or "Anonymous").strip()[:80] or "Anonymous",
+            "status": "created",
+            "created_at": now_iso(),
+        }
+    )
+
+    return {"order_id": order.get("id"), "approval_url": approval, "status": order.get("status")}
+
+
+@api.post("/donate/capture")
+async def donate_capture(body: DonateCaptureIn):
+    order_id = body.order_id.strip()
+    if not order_id:
+        raise HTTPException(status_code=400, detail="order_id required")
+
+    # Check if we've already processed this order
+    existing_tx = await db.ledger_transactions.find_one({"paypal_order_id": order_id})
+    if existing_tx:
+        return {"ok": True, "already_captured": True, "transaction_id": existing_tx["transaction_id"]}
+
+    intent = await db.donation_orders.find_one({"order_id": order_id})
+    if not intent:
+        raise HTTPException(status_code=404, detail="Order not recognized")
+
+    try:
+        captured = paypal_client.capture_order(order_id)
+    except Exception as e:
+        logger.error(f"PayPal capture failed: {e}")
+        raise HTTPException(status_code=502, detail="PayPal capture failed")
+
+    status = captured.get("status", "")
+    if status not in {"COMPLETED", "APPROVED"}:
+        raise HTTPException(status_code=400, detail=f"PayPal status: {status}")
+
+    # Extract amount + payer
+    try:
+        pu = captured.get("purchase_units", [{}])[0]
+        cap = pu.get("payments", {}).get("captures", [{}])[0]
+        amount_str = cap.get("amount", {}).get("value") or pu.get("amount", {}).get("value")
+        gross_amount = float(amount_str)
+    except Exception:
+        gross_amount = float(intent["amount"])
+
+    payer = captured.get("payer", {})
+    payer_name = " ".join(filter(None, [payer.get("name", {}).get("given_name"), payer.get("name", {}).get("surname")])).strip()
+    donor_name = intent.get("donor_name") or "Anonymous"
+    if payer_name and donor_name == "Anonymous":
+        donor_name = payer_name
+
+    split = process_donation(gross_amount)
+
+    tx = {
+        "transaction_id": str(uuid.uuid4()),
+        "campaign_id": intent["campaign_id"],
+        "donor_name": donor_name,
+        "donor_email": payer.get("email_address"),
+        "gross_amount": d2(gross_amount),
+        "paypal_fee_deducted": split["paypal_fee_deducted"],
+        "platform_fee_deducted": split["platform_fee_deducted"],
+        "fundraiser_share": split["fundraiser_share"],
+        "timestamp": now_iso(),
+        "paypal_order_id": order_id,
+        "source": "paypal_api",
+    }
+    await db.ledger_transactions.insert_one(tx)
+    await db.campaigns.update_one(
+        {"id": intent["campaign_id"]},
+        {
+            "$inc": {
+                "current_balance_gross": d2(gross_amount),
+                "current_balance_net": split["fundraiser_share"],
+                "available_for_payout": split["fundraiser_share"],
+            }
+        },
+    )
+    await db.donation_orders.update_one(
+        {"order_id": order_id},
+        {"$set": {"status": "captured", "captured_at": now_iso()}},
+    )
+
+    tx.pop("_id", None)
+    return {"ok": True, "transaction_id": tx["transaction_id"], "amount": tx["gross_amount"], "campaign_id": tx["campaign_id"]}
+
+
+@api.get("/donate/order/{order_id}")
+async def donate_order_status(order_id: str):
+    intent = await db.donation_orders.find_one({"order_id": order_id}, {"_id": 0})
+    if not intent:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return intent
 
 
 # ---------- KYC (Identity Verification) ----------
@@ -1053,6 +1244,8 @@ async def on_startup():
     await db.payout_requests.create_index("user_id")
     await db.login_attempts.create_index("identifier", unique=True)
     await db.comments.create_index("campaign_id")
+    await db.donation_orders.create_index("order_id", unique=True)
+    await db.ledger_transactions.create_index("paypal_order_id", sparse=True)
 
     # Seed admin
     admin_email = os.environ["ADMIN_EMAIL"].lower().strip()
@@ -1073,6 +1266,18 @@ async def on_startup():
             }
         )
         logger.info(f"Seeded admin: {admin_email}")
+    elif os.environ.get("RESET_ADMIN_ON_START", "").lower() in {"1", "true", "yes"}:
+        await db.users.update_one(
+            {"email": admin_email},
+            {
+                "$set": {
+                    "password_hash": hash_password(admin_password),
+                    "requires_password_change": True,
+                    "role": "admin",
+                }
+            },
+        )
+        logger.info(f"Admin password reset to seed value: {admin_email}")
     else:
         logger.info(f"Admin already exists: {admin_email}")
 
