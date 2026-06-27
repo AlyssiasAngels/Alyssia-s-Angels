@@ -210,19 +210,30 @@ export default function Landing() {
 
       <footer className="border-t border-slate-200 bg-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm">
-          <p className="text-slate-500">
-            © {new Date().getFullYear()} Ledger Crowdfunding · Built on transparent finance
-          </p>
-          <nav className="flex items-center gap-6">
+          <div className="text-slate-500 text-center sm:text-left">
+            <p>© {new Date().getFullYear()} Alyssia&apos;s Angels · Community-powered fundraising</p>
+            <p className="text-xs text-slate-400 mt-1">Inspired by NICU families. Built on transparent finance.</p>
+          </div>
+          <nav className="flex items-center gap-5 flex-wrap justify-center">
+            <Link to="/discover" className="text-slate-600 hover:text-emerald-600 font-medium">
+              Discover
+            </Link>
+            <Link to="/fundraisers" className="text-slate-600 hover:text-emerald-600 font-medium">
+              Fundraisers
+            </Link>
             <Link
               to="/terms-of-service"
               className="text-slate-600 hover:text-emerald-600 font-medium"
               data-testid="footer-terms-link"
             >
-              Terms of Service
+              Terms
             </Link>
-            <Link to="/discover" className="text-slate-600 hover:text-emerald-600 font-medium">
-              Discover
+            <Link
+              to="/login"
+              className="text-slate-500 hover:text-blue-900 text-xs"
+              data-testid="footer-admin-login"
+            >
+              Admin sign-in
             </Link>
           </nav>
         </div>
