@@ -5,6 +5,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "../components/ui/dialog";
 import { DollarSign, ShieldCheck, Users, Send, Building2, Activity } from "lucide-react";
 import { toast } from "sonner";
@@ -139,20 +140,18 @@ export default function AdminPanel() {
               <form onSubmit={logDonation} className="space-y-4" data-testid="log-donation-form">
                 <div>
                   <Label>Campaign</Label>
-                  <select
-                    value={donationCampaign}
-                    onChange={(e) => setDonationCampaign(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-                    data-testid="log-campaign-select"
-                    required
-                  >
-                    <option value="">— Select campaign —</option>
-                    {campaigns.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.title} · {c.status}
-                      </option>
-                    ))}
-                  </select>
+                  <Select value={donationCampaign} onValueChange={setDonationCampaign}>
+                    <SelectTrigger className="mt-1 rounded-xl" data-testid="log-campaign-select">
+                      <SelectValue placeholder="— Select campaign —" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {campaigns.map((c) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.title} · {c.status}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
@@ -380,16 +379,16 @@ export default function AdminPanel() {
             </div>
             <div>
               <Label>Status</Label>
-              <select
-                value={campaignStatus}
-                onChange={(e) => setCampaignStatus(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-                data-testid="paypal-status-select"
-              >
-                <option value="Active">Active</option>
-                <option value="Paused">Paused</option>
-                <option value="Completed">Completed</option>
-              </select>
+              <Select value={campaignStatus} onValueChange={setCampaignStatus}>
+                <SelectTrigger className="mt-1 rounded-xl" data-testid="paypal-status-select">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Active">Active</SelectItem>
+                  <SelectItem value="Paused">Paused</SelectItem>
+                  <SelectItem value="Completed">Completed</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
           <DialogFooter>
