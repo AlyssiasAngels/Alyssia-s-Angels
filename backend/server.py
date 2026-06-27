@@ -290,6 +290,12 @@ class DonateCaptureIn(BaseModel):
     order_id: str
 
 
+class CampaignUpdateIn(BaseModel):
+    title: str
+    body: str
+    image_url: Optional[str] = None
+
+
 # ---------- Object Storage ----------
 def init_storage() -> Optional[str]:
     global storage_key
@@ -652,6 +658,75 @@ async def get_campaign_donations(campaign_id: str):
         for t in items
     ]
     return public
+
+
+# ---- Campaign Updates ----
+@api.get("/campaigns/{campaign_id}/updates")
+async def list_campaign_updates(campaign_id: str):
+    items = (
+        await db.campaign_updates.find(
+            {"campaign_id": campaign_id, "is_deleted": {"$ne": True}}, {"_id": 0}
+        )
+        .sort("created_at", -1)
+        .to_list(200)
+    )
+    return items
+
+
+@api.post("/campaigns/{campaign_id}/updates")
+async def post_campaign_update(
+    campaign_id: str,
+    body: CampaignUpdateIn,
+    user: dict = Depends(get_current_user),
+):
+    c = await db.campaigns.find_one({"id": campaign_id})
+    if not c:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    if c["user_id"] != user["id"] and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only the campaign owner can post updates")
+
+    title = body.title.strip()
+    text = body.body.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Title required")
+    if len(title) > 120:
+        raise HTTPException(status_code=400, detail="Title too long (max 120 chars)")
+    if not text:
+        raise HTTPException(status_code=400, detail="Update body required")
+    if len(text) > 5000:
+        raise HTTPException(status_code=400, detail="Update too long (max 5000 chars)")
+
+    update = {
+        "update_id": str(uuid.uuid4()),
+        "campaign_id": campaign_id,
+        "author_id": user["id"],
+        "author_name": user.get("full_name", "Fundraiser"),
+        "title": title,
+        "body": text,
+        "image_url": body.image_url,
+        "created_at": now_iso(),
+        "is_deleted": False,
+    }
+    await db.campaign_updates.insert_one(update)
+    update.pop("_id", None)
+    return update
+
+
+@api.delete("/campaigns/{campaign_id}/updates/{update_id}")
+async def delete_campaign_update(
+    campaign_id: str,
+    update_id: str,
+    user: dict = Depends(get_current_user),
+):
+    upd = await db.campaign_updates.find_one({"update_id": update_id, "campaign_id": campaign_id})
+    if not upd:
+        raise HTTPException(status_code=404, detail="Update not found")
+    if upd["author_id"] != user["id"] and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only the author can delete this update")
+    await db.campaign_updates.update_one(
+        {"update_id": update_id}, {"$set": {"is_deleted": True}}
+    )
+    return {"ok": True}
 
 
 # ---- Admin: campaign management ----
@@ -1244,6 +1319,7 @@ async def on_startup():
     await db.payout_requests.create_index("user_id")
     await db.login_attempts.create_index("identifier", unique=True)
     await db.comments.create_index("campaign_id")
+    await db.campaign_updates.create_index("campaign_id")
     await db.donation_orders.create_index("order_id", unique=True)
     await db.ledger_transactions.create_index("paypal_order_id", sparse=True)
 

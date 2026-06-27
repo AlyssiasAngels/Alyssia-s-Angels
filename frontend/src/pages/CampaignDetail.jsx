@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import { Link } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import CommentsSection from "../components/CommentsSection";
+import CampaignUpdates from "../components/CampaignUpdates";
 import { api, fmtUSD, imageUrl, CATEGORY_IMAGES } from "../lib/api";
 import { Progress } from "../components/ui/progress";
 import { Badge } from "../components/ui/badge";
@@ -113,6 +114,8 @@ export default function CampaignDetail() {
                 </ul>
               )}
             </div>
+
+            <CampaignUpdates campaignId={id} ownerId={campaign.user_id} />
 
             <CommentsSection campaignId={id} />
           </div>
