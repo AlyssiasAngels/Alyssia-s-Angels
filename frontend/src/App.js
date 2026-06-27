@@ -14,6 +14,7 @@ import Dashboard from "./pages/Dashboard";
 import CreateCampaign from "./pages/CreateCampaign";
 import AdminPanel from "./pages/AdminPanel";
 import Kyc from "./pages/Kyc";
+import Terms from "./pages/Terms";
 
 function App() {
   return (
@@ -25,6 +26,7 @@ function App() {
             <Route path="/" element={<Landing />} />
             <Route path="/discover" element={<Discover />} />
             <Route path="/campaigns/:id" element={<CampaignDetail />} />
+            <Route path="/terms-of-service" element={<Terms />} />
             <Route path="/login" element={<Login />} />
             <Route path="/register" element={<Register />} />
             <Route

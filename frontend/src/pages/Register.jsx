@@ -102,6 +102,17 @@ export default function Register() {
               Log in
             </Link>
           </p>
+          <p className="text-xs text-slate-400 text-center mt-3">
+            By creating an account, you agree to our{" "}
+            <Link
+              to="/terms-of-service"
+              className="text-blue-900 hover:text-emerald-600 underline"
+              data-testid="register-terms-link"
+            >
+              Terms of Service
+            </Link>
+            .
+          </p>
         </div>
       </div>
     </div>

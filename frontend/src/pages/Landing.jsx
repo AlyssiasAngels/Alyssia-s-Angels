@@ -209,8 +209,22 @@ export default function Landing() {
       </section>
 
       <footer className="border-t border-slate-200 bg-white">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 text-center text-sm text-slate-500">
-          © {new Date().getFullYear()} Ledger Crowdfunding · Built on transparent finance
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm">
+          <p className="text-slate-500">
+            © {new Date().getFullYear()} Ledger Crowdfunding · Built on transparent finance
+          </p>
+          <nav className="flex items-center gap-6">
+            <Link
+              to="/terms-of-service"
+              className="text-slate-600 hover:text-emerald-600 font-medium"
+              data-testid="footer-terms-link"
+            >
+              Terms of Service
+            </Link>
+            <Link to="/discover" className="text-slate-600 hover:text-emerald-600 font-medium">
+              Discover
+            </Link>
+          </nav>
         </div>
       </footer>
     </div>
