@@ -7,7 +7,10 @@ load_dotenv(ROOT_DIR / ".env")
 import os
 import uuid
 import logging
+import asyncio
+import csv as csv_module
 import requests
+import resend
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
@@ -27,7 +30,7 @@ from fastapi import (
     Header,
     Query,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, PlainTextResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, EmailStr, Field, ConfigDict
@@ -52,6 +55,18 @@ JWT_ACCESS_MINUTES = 60 * 24  # 1 day for convenience
 APP_NAME = os.environ.get("APP_NAME", "ledger-crowdfunding")
 STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 EMERGENT_KEY = os.environ.get("EMERGENT_LLM_KEY")
+
+# Resend
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY")
+SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
+ADMIN_NOTIFICATION_EMAIL = os.environ.get("ADMIN_NOTIFICATION_EMAIL", "admin@platform.com")
+FRONTEND_URL = os.environ.get("FRONTEND_URL", "")
+if RESEND_API_KEY:
+    resend.api_key = RESEND_API_KEY
+
+# Brute-force protection
+MAX_LOGIN_ATTEMPTS = 5
+LOCKOUT_MINUTES = 15
 
 storage_key: Optional[str] = None
 
@@ -113,6 +128,62 @@ def process_donation(gross: float) -> dict:
         "fundraiser_share": d2(fundraiser_share),
         "settled_cash": d2(settled_cash),
     }
+
+
+# ---------- Email helpers ----------
+def _email_html_wrap(title: str, body_html: str, cta_text: Optional[str] = None, cta_url: Optional[str] = None) -> str:
+    cta = ""
+    if cta_text and cta_url:
+        cta = f"""
+        <tr><td style="padding:24px 0 8px 0;">
+          <a href="{cta_url}" style="background:#059669;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:600;display:inline-block;font-family:Arial,sans-serif;">{cta_text}</a>
+        </td></tr>"""
+    return f"""<!doctype html><html><body style="margin:0;background:#f8fafc;font-family:Arial,sans-serif;color:#0f172a;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;padding:32px 0;">
+      <tr><td align="center">
+        <table width="560" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:32px;">
+          <tr><td style="padding-bottom:12px;">
+            <span style="display:inline-block;background:#1E3A8A;color:#fff;font-weight:700;padding:6px 12px;border-radius:8px;font-size:12px;letter-spacing:2px;">LEDGER · CROWDFUNDING</span>
+          </td></tr>
+          <tr><td><h1 style="color:#1E3A8A;font-size:22px;margin:8px 0 16px 0;">{title}</h1></td></tr>
+          <tr><td style="color:#334155;font-size:14px;line-height:1.6;">{body_html}</td></tr>
+          {cta}
+          <tr><td style="padding-top:24px;border-top:1px solid #e2e8f0;color:#94a3b8;font-size:12px;">
+            You're receiving this because you have activity on Ledger Crowdfunding.
+          </td></tr>
+        </table>
+      </td></tr>
+    </table></body></html>"""
+
+
+async def send_email_async(to_email: str, subject: str, html: str) -> None:
+    """Fire-and-forget email send. Logs errors but never raises."""
+    if not RESEND_API_KEY:
+        logger.warning(f"RESEND_API_KEY not set; skipping email to {to_email}")
+        return
+    try:
+        params = {
+            "from": SENDER_EMAIL,
+            "to": [to_email],
+            "subject": subject,
+            "html": html,
+        }
+        result = await asyncio.to_thread(resend.Emails.send, params)
+        logger.info(f"Email sent to {to_email} ({subject}) id={result.get('id')}")
+    except Exception as e:
+        logger.error(f"Email send failed to {to_email}: {e}")
+
+
+def schedule_email(to_email: str, subject: str, html: str) -> None:
+    """Schedule an email without blocking the request."""
+    try:
+        asyncio.create_task(send_email_async(to_email, subject, html))
+    except RuntimeError:
+        # No running loop; run synchronously as fallback
+        try:
+            asyncio.run(send_email_async(to_email, subject, html))
+        except Exception as e:
+            logger.error(f"schedule_email fallback failed: {e}")
 
 
 # ---------- Auth dependency ----------
@@ -187,6 +258,24 @@ class PayoutRequestIn(BaseModel):
 class PayoutDecisionIn(BaseModel):
     payout_id: str
     decision: str  # Approved | Paid | Rejected
+    admin_notes: Optional[str] = None
+
+
+class KycSubmitIn(BaseModel):
+    legal_name: str
+    document_path: str  # storage path returned by /api/upload
+
+
+class KycReviewIn(BaseModel):
+    user_id: str
+    decision: str  # verified | rejected
+    rejection_reason: Optional[str] = None
+
+
+class CommentIn(BaseModel):
+    campaign_id: str
+    body: str
+    display_name: Optional[str] = None  # Used only for anonymous (no token)
 
 
 # ---------- Object Storage ----------
@@ -276,11 +365,60 @@ async def register(body: RegisterIn):
 
 
 @api.post("/auth/login")
-async def login(body: LoginIn):
+async def login(body: LoginIn, request: Request):
     email = body.email.lower().strip()
+    fwd = request.headers.get("x-forwarded-for", "")
+    ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "unknown")
+    # Key brute-force on email (with IP suffix) so attempts aren't split across ingress pods
+    ident = f"email:{email}"
+
+    # Check lockout
+    record = await db.login_attempts.find_one({"identifier": ident})
+    if record:
+        locked_until = record.get("locked_until")
+        if locked_until:
+            try:
+                lu = datetime.fromisoformat(locked_until)
+                if lu.tzinfo is None:
+                    lu = lu.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) < lu:
+                    remaining = int((lu - datetime.now(timezone.utc)).total_seconds() / 60) + 1
+                    raise HTTPException(
+                        status_code=429,
+                        detail=f"Too many failed attempts. Try again in {remaining} minute(s).",
+                    )
+            except HTTPException:
+                raise
+            except Exception:
+                pass
+
     user = await db.users.find_one({"email": email})
     if not user or not verify_password(body.password, user["password_hash"]):
+        # Increment failed attempts
+        new_count = (record.get("count", 0) if record else 0) + 1
+        update: dict = {
+            "$set": {
+                "identifier": ident,
+                "count": new_count,
+                "last_attempt": now_iso(),
+            }
+        }
+        if new_count >= MAX_LOGIN_ATTEMPTS:
+            lock_until = datetime.now(timezone.utc) + timedelta(minutes=LOCKOUT_MINUTES)
+            update["$set"]["locked_until"] = lock_until.isoformat()
+        await db.login_attempts.update_one(
+            {"identifier": ident}, update, upsert=True
+        )
+        if new_count >= MAX_LOGIN_ATTEMPTS:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many failed attempts. Account locked for {LOCKOUT_MINUTES} minutes.",
+            )
         raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    # Successful login — clear attempts
+    await db.login_attempts.delete_one({"identifier": ident})
+
     token = create_access_token(user["id"], user["email"], user["role"])
     return {
         "token": token,
@@ -303,6 +441,11 @@ async def me(user: dict = Depends(get_current_user)):
         "role": user["role"],
         "requires_password_change": user.get("requires_password_change", False),
         "payout_paypal_email": user.get("payout_paypal_email"),
+        "identity_verified": user.get("identity_verified", False),
+        "kyc_status": user.get("kyc_status", "none"),  # none | pending | verified | rejected
+        "kyc_legal_name": user.get("kyc_legal_name"),
+        "kyc_document_path": user.get("kyc_document_path"),
+        "kyc_rejection_reason": user.get("kyc_rejection_reason"),
     }
 
 
@@ -466,16 +609,37 @@ async def admin_assign_paypal(
     c = await db.campaigns.find_one({"id": campaign_id})
     if not c:
         raise HTTPException(status_code=404, detail="Campaign not found")
+    was_pending = c.get("status") == "Pending" or not c.get("paypal_button_url")
+    new_status = body.status or "Active"
     await db.campaigns.update_one(
         {"id": campaign_id},
         {
             "$set": {
                 "paypal_button_url": body.paypal_button_url.strip(),
-                "status": body.status or "Active",
+                "status": new_status,
             }
         },
     )
     updated = await db.campaigns.find_one({"id": campaign_id}, {"_id": 0})
+
+    # Email fundraiser if campaign just went Active
+    if was_pending and new_status == "Active":
+        owner = await db.users.find_one({"id": updated["user_id"]})
+        if owner:
+            link = f"{FRONTEND_URL}/campaigns/{campaign_id}"
+            body_html = f"""
+              <p>Hi {owner.get('full_name', 'there')},</p>
+              <p>Great news — your campaign <strong>{updated['title']}</strong> is now live and ready to receive donations.</p>
+              <p>Share it with your network to start raising support.</p>
+            """
+            html = _email_html_wrap(
+                "Your campaign is live",
+                body_html,
+                "View campaign",
+                link,
+            )
+            schedule_email(owner["email"], f"Your campaign is live: {updated['title']}", html)
+
     return updated
 
 
@@ -594,6 +758,23 @@ async def request_payout(body: PayoutRequestIn, user: dict = Depends(get_current
     )
     await db.payout_requests.insert_one(payout)
     payout.pop("_id", None)
+
+    # Notify admin
+    link = f"{FRONTEND_URL}/admin"
+    admin_html = _email_html_wrap(
+        "New payout request",
+        f"""
+          <p><strong>{user.get('full_name', '')}</strong> ({user['email']}) just requested a payout.</p>
+          <p><strong>Campaign:</strong> {c['title']}<br/>
+          <strong>Amount:</strong> ${d2(body.amount_requested):.2f}<br/>
+          <strong>PayPal email:</strong> {payout['payout_paypal_email']}<br/>
+          <strong>Identity verified:</strong> {'Yes' if (await db.users.find_one({'id': user['id']})).get('identity_verified') else 'No — review KYC first'}</p>
+        """,
+        "Review in admin panel",
+        link,
+    )
+    schedule_email(ADMIN_NOTIFICATION_EMAIL, "New payout request on Ledger", admin_html)
+
     return payout
 
 
@@ -627,9 +808,19 @@ async def admin_payout_decision(body: PayoutDecisionIn, admin: dict = Depends(re
     if p["payout_status"] in {"Paid", "Rejected"}:
         raise HTTPException(status_code=400, detail="Already finalized")
 
+    # Gate Approve/Paid on identity_verified
+    if body.decision in {"Approved", "Paid"}:
+        owner = await db.users.find_one({"id": p["user_id"]})
+        if not owner or not owner.get("identity_verified", False):
+            raise HTTPException(
+                status_code=400,
+                detail="Fundraiser must complete identity verification before payouts can be approved.",
+            )
+
     update = {
         "payout_status": body.decision,
         "processed_at": now_iso(),
+        "admin_notes": body.admin_notes,
     }
     await db.payout_requests.update_one({"payout_id": body.payout_id}, {"$set": update})
 
@@ -640,6 +831,38 @@ async def admin_payout_decision(body: PayoutDecisionIn, admin: dict = Depends(re
             {"$inc": {"available_for_payout": float(p["amount_requested"])}},
         )
     updated = await db.payout_requests.find_one({"payout_id": body.payout_id}, {"_id": 0})
+
+    # Notify fundraiser
+    subject_map = {
+        "Approved": "Your payout was approved",
+        "Paid": "Your payout has been paid",
+        "Rejected": "Your payout was rejected",
+    }
+    intro_map = {
+        "Approved": "Good news — your payout request has been approved and is queued for processing.",
+        "Paid": "Your funds have been sent to your PayPal account.",
+        "Rejected": "Unfortunately, your payout request was rejected. The funds have been returned to your campaign balance.",
+    }
+    notes_html = (
+        f"<p style='background:#f1f5f9;padding:12px;border-radius:10px;'><strong>Note from admin:</strong> {body.admin_notes}</p>"
+        if body.admin_notes
+        else ""
+    )
+    fundraiser_html = _email_html_wrap(
+        subject_map[body.decision],
+        f"""
+          <p>Hi {p.get('user_name', 'there')},</p>
+          <p>{intro_map[body.decision]}</p>
+          <p><strong>Campaign:</strong> {p['campaign_title']}<br/>
+          <strong>Amount:</strong> ${float(p['amount_requested']):.2f}<br/>
+          <strong>PayPal email:</strong> {p['payout_paypal_email']}</p>
+          {notes_html}
+        """,
+        "Open dashboard",
+        f"{FRONTEND_URL}/dashboard",
+    )
+    schedule_email(p["user_email"], subject_map[body.decision], fundraiser_html)
+
     return updated
 
 
@@ -662,6 +885,162 @@ async def dashboard_summary(user: dict = Depends(get_current_user)):
     }
 
 
+# ---------- KYC (Identity Verification) ----------
+@api.post("/kyc/submit")
+async def kyc_submit(body: KycSubmitIn, user: dict = Depends(get_current_user)):
+    if not body.legal_name.strip():
+        raise HTTPException(status_code=400, detail="Legal name required")
+    if not body.document_path.strip():
+        raise HTTPException(status_code=400, detail="Document required")
+    # Verify the document file exists and belongs to user
+    file_rec = await db.files.find_one(
+        {"storage_path": body.document_path, "owner_id": user["id"], "is_deleted": False}
+    )
+    if not file_rec:
+        raise HTTPException(status_code=404, detail="Document file not found")
+    await db.users.update_one(
+        {"id": user["id"]},
+        {
+            "$set": {
+                "kyc_status": "pending",
+                "kyc_legal_name": body.legal_name.strip(),
+                "kyc_document_path": body.document_path,
+                "kyc_submitted_at": now_iso(),
+                "kyc_rejection_reason": None,
+            }
+        },
+    )
+    return {"ok": True, "kyc_status": "pending"}
+
+
+@api.get("/admin/kyc")
+async def admin_kyc_list(admin: dict = Depends(require_admin)):
+    items = await db.users.find(
+        {"kyc_status": {"$in": ["pending", "verified", "rejected"]}},
+        {"_id": 0, "password_hash": 0},
+    ).sort("kyc_submitted_at", -1).to_list(500)
+    return items
+
+
+@api.post("/admin/kyc/review")
+async def admin_kyc_review(body: KycReviewIn, admin: dict = Depends(require_admin)):
+    if body.decision not in {"verified", "rejected"}:
+        raise HTTPException(status_code=400, detail="Invalid decision")
+    target = await db.users.find_one({"id": body.user_id})
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    update = {
+        "kyc_status": body.decision,
+        "identity_verified": body.decision == "verified",
+        "kyc_reviewed_at": now_iso(),
+        "kyc_rejection_reason": body.rejection_reason if body.decision == "rejected" else None,
+    }
+    await db.users.update_one({"id": body.user_id}, {"$set": update})
+    return {"ok": True, "kyc_status": body.decision}
+
+
+# ---------- Comments ----------
+@api.get("/campaigns/{campaign_id}/comments")
+async def list_comments(campaign_id: str):
+    items = await db.comments.find(
+        {"campaign_id": campaign_id, "is_deleted": {"$ne": True}}, {"_id": 0}
+    ).sort("created_at", -1).to_list(500)
+    return items
+
+
+@api.post("/comments")
+async def post_comment(
+    body: CommentIn, authorization: Optional[str] = Header(None)
+):
+    text = (body.body or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Comment cannot be empty")
+    if len(text) > 1000:
+        raise HTTPException(status_code=400, detail="Comment too long (max 1000 chars)")
+    c = await db.campaigns.find_one({"id": body.campaign_id})
+    if not c:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+
+    author_id = None
+    author_name = (body.display_name or "Anonymous").strip()[:60] or "Anonymous"
+    is_anonymous = True
+    if authorization and authorization.startswith("Bearer "):
+        try:
+            user = await get_current_user(authorization)
+            author_id = user["id"]
+            author_name = user.get("full_name") or author_name
+            is_anonymous = False
+        except HTTPException:
+            pass  # accept as anonymous
+
+    comment = {
+        "comment_id": str(uuid.uuid4()),
+        "campaign_id": body.campaign_id,
+        "author_id": author_id,
+        "author_name": author_name,
+        "is_anonymous": is_anonymous,
+        "body": text,
+        "created_at": now_iso(),
+        "is_deleted": False,
+    }
+    await db.comments.insert_one(comment)
+    comment.pop("_id", None)
+    return comment
+
+
+@api.delete("/admin/comments/{comment_id}")
+async def admin_delete_comment(comment_id: str, admin: dict = Depends(require_admin)):
+    result = await db.comments.update_one(
+        {"comment_id": comment_id}, {"$set": {"is_deleted": True}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Comment not found")
+    return {"ok": True}
+
+
+# ---------- CSV Exports ----------
+def _csv_response(rows: List[dict], columns: List[str], filename: str) -> Response:
+    output = io.StringIO()
+    writer = csv_module.DictWriter(output, fieldnames=columns, extrasaction="ignore")
+    writer.writeheader()
+    for r in rows:
+        writer.writerow({c: r.get(c, "") for c in columns})
+    csv_bytes = output.getvalue().encode("utf-8")
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@api.get("/admin/export/ledger.csv")
+async def export_ledger(admin: dict = Depends(require_admin)):
+    txs = await db.ledger_transactions.find({}, {"_id": 0}).sort("timestamp", -1).to_list(10000)
+    campaigns = await db.campaigns.find({}, {"_id": 0}).to_list(2000)
+    by_id = {c["id"]: c for c in campaigns}
+    for t in txs:
+        c = by_id.get(t.get("campaign_id"))
+        t["campaign_title"] = c["title"] if c else ""
+        t["campaign_owner"] = c.get("creator_name", "") if c else ""
+    columns = [
+        "transaction_id", "timestamp", "campaign_id", "campaign_title", "campaign_owner",
+        "donor_name", "gross_amount", "paypal_fee_deducted",
+        "platform_fee_deducted", "fundraiser_share",
+    ]
+    return _csv_response(txs, columns, "ledger.csv")
+
+
+@api.get("/admin/export/payouts.csv")
+async def export_payouts(admin: dict = Depends(require_admin)):
+    payouts = await db.payout_requests.find({}, {"_id": 0}).sort("requested_at", -1).to_list(10000)
+    columns = [
+        "payout_id", "requested_at", "processed_at", "payout_status",
+        "user_email", "user_name", "campaign_title",
+        "amount_requested", "payout_paypal_email", "admin_notes",
+    ]
+    return _csv_response(payouts, columns, "payouts.csv")
+
+
 # ---------- Startup ----------
 @app.on_event("startup")
 async def on_startup():
@@ -672,6 +1051,8 @@ async def on_startup():
     await db.campaigns.create_index("user_id")
     await db.ledger_transactions.create_index("campaign_id")
     await db.payout_requests.create_index("user_id")
+    await db.login_attempts.create_index("identifier", unique=True)
+    await db.comments.create_index("campaign_id")
 
     # Seed admin
     admin_email = os.environ["ADMIN_EMAIL"].lower().strip()

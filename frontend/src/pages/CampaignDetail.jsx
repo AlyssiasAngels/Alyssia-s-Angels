@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import Navbar from "../components/Navbar";
+import CommentsSection from "../components/CommentsSection";
 import { api, fmtUSD, imageUrl, CATEGORY_IMAGES } from "../lib/api";
 import { Progress } from "../components/ui/progress";
 import { Badge } from "../components/ui/badge";
@@ -111,6 +112,8 @@ export default function CampaignDetail() {
                 </ul>
               )}
             </div>
+
+            <CommentsSection campaignId={id} />
           </div>
 
           {/* Right Sticky */}

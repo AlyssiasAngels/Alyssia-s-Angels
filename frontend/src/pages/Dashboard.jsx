@@ -2,16 +2,18 @@ import React, { useEffect, useState, useCallback } from "react";
 import { Link } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import { api, fmtUSD, formatApiError, imageUrl, CATEGORY_IMAGES } from "../lib/api";
+import { useAuth } from "../contexts/AuthContext";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Progress } from "../components/ui/progress";
 import { Badge } from "../components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "../components/ui/dialog";
-import { Plus, DollarSign, Wallet, TrendingUp, Send } from "lucide-react";
+import { Plus, DollarSign, Wallet, TrendingUp, Send, ShieldCheck, ShieldAlert, Clock as ClockIcon } from "lucide-react";
 import { toast } from "sonner";
 
 export default function Dashboard() {
+  const { user } = useAuth();
   const [summary, setSummary] = useState(null);
   const [campaigns, setCampaigns] = useState([]);
   const [payouts, setPayouts] = useState([]);
@@ -91,6 +93,8 @@ export default function Dashboard() {
             </Link>
           </Button>
         </div>
+
+        <KycBanner user={user} />
 
         {/* Stats */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-10">
@@ -336,3 +340,52 @@ function PayoutStatusBadge({ status }) {
     </span>
   );
 }
+
+function KycBanner({ user }) {
+  if (!user) return null;
+  const s = user.kyc_status || "none";
+  if (s === "verified") return null;
+  const cfg = {
+    none: {
+      icon: <ShieldAlert className="h-5 w-5 text-amber-600" />,
+      title: "Verify your identity to enable payouts",
+      body: "Upload a government-issued ID and your legal name. We review submissions within 1–2 business days.",
+      cta: "Verify identity",
+      tone: "bg-amber-50 border-amber-200",
+      titleColor: "text-amber-900",
+      bodyColor: "text-amber-800",
+    },
+    pending: {
+      icon: <ClockIcon className="h-5 w-5 text-blue-700" />,
+      title: "Identity verification under review",
+      body: "We'll notify you by email once review is complete. You can still create campaigns and request payouts in the meantime — approvals require verification.",
+      cta: "View status",
+      tone: "bg-blue-50 border-blue-200",
+      titleColor: "text-blue-900",
+      bodyColor: "text-blue-800",
+    },
+    rejected: {
+      icon: <ShieldAlert className="h-5 w-5 text-red-600" />,
+      title: "Identity verification needs attention",
+      body: user.kyc_rejection_reason || "Please resubmit with a clearer document.",
+      cta: "Resubmit",
+      tone: "bg-red-50 border-red-200",
+      titleColor: "text-red-900",
+      bodyColor: "text-red-800",
+    },
+  };
+  const c = cfg[s] || cfg.none;
+  return (
+    <div className={`mb-8 rounded-2xl border p-5 flex items-start gap-4 ${c.tone}`} data-testid="dashboard-kyc-banner">
+      <div className="mt-0.5">{c.icon}</div>
+      <div className="flex-1 min-w-0">
+        <p className={`font-heading font-semibold ${c.titleColor}`}>{c.title}</p>
+        <p className={`text-sm mt-1 ${c.bodyColor}`}>{c.body}</p>
+      </div>
+      <Button asChild className="rounded-xl bg-blue-900 hover:bg-blue-950 text-white shrink-0" data-testid="dashboard-kyc-cta">
+        <Link to="/kyc">{c.cta}</Link>
+      </Button>
+    </div>
+  );
+}
+

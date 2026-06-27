@@ -13,6 +13,7 @@ import ForcePasswordChange from "./pages/ForcePasswordChange";
 import Dashboard from "./pages/Dashboard";
 import CreateCampaign from "./pages/CreateCampaign";
 import AdminPanel from "./pages/AdminPanel";
+import Kyc from "./pages/Kyc";
 
 function App() {
   return (
@@ -47,6 +48,14 @@ function App() {
               element={
                 <ProtectedRoute>
                   <CreateCampaign />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/kyc"
+              element={
+                <ProtectedRoute>
+                  <Kyc />
                 </ProtectedRoute>
               }
             />

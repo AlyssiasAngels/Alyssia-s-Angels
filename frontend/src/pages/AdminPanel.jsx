@@ -1,13 +1,13 @@
 import React, { useEffect, useState, useCallback } from "react";
 import Navbar from "../components/Navbar";
-import { api, fmtUSD, formatApiError } from "../lib/api";
+import { api, fmtUSD, formatApiError, BACKEND_URL, imageUrl } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "../components/ui/dialog";
-import { DollarSign, ShieldCheck, Users, Send, Building2, Activity } from "lucide-react";
+import { DollarSign, ShieldCheck, Users, Send, Building2, Activity, FileDown, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 
 export default function AdminPanel() {
@@ -15,6 +15,7 @@ export default function AdminPanel() {
   const [campaigns, setCampaigns] = useState([]);
   const [payouts, setPayouts] = useState([]);
   const [txs, setTxs] = useState([]);
+  const [kyc, setKyc] = useState([]);
   const [loading, setLoading] = useState(true);
 
   // Log donation form
@@ -31,16 +32,18 @@ export default function AdminPanel() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, c, p, t] = await Promise.all([
+      const [s, c, p, t, k] = await Promise.all([
         api.get("/admin/stats"),
         api.get("/admin/campaigns"),
         api.get("/admin/payouts"),
         api.get("/admin/transactions"),
+        api.get("/admin/kyc"),
       ]);
       setStats(s.data);
       setCampaigns(c.data);
       setPayouts(p.data);
       setTxs(t.data);
+      setKyc(k.data);
     } finally {
       setLoading(false);
     }
@@ -99,6 +102,38 @@ export default function AdminPanel() {
     }
   };
 
+  const reviewKyc = async (user_id, decision, rejection_reason = null) => {
+    try {
+      await api.post("/admin/kyc/review", { user_id, decision, rejection_reason });
+      toast.success(`Identity ${decision}`);
+      await load();
+    } catch (e) {
+      toast.error(formatApiError(e));
+    }
+  };
+
+  const downloadCsv = async (kind) => {
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${BACKEND_URL}/api/admin/export/${kind}.csv`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error("Export failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${kind}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`${kind}.csv downloaded`);
+    } catch (e) {
+      toast.error(e.message || "Export failed");
+    }
+  };
+
+  const pendingKyc = kyc.filter((u) => u.kyc_status === "pending").length;
+
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
@@ -127,6 +162,9 @@ export default function AdminPanel() {
             <TabsTrigger value="campaigns" className="rounded-lg" data-testid="tab-campaigns">Campaigns</TabsTrigger>
             <TabsTrigger value="payouts" className="rounded-lg" data-testid="tab-payouts">
               Payouts{stats?.pending_payouts ? ` (${stats.pending_payouts})` : ""}
+            </TabsTrigger>
+            <TabsTrigger value="kyc" className="rounded-lg" data-testid="tab-kyc">
+              KYC{pendingKyc ? ` (${pendingKyc})` : ""}
             </TabsTrigger>
             <TabsTrigger value="ledger" className="rounded-lg" data-testid="tab-ledger">Ledger</TabsTrigger>
           </TabsList>
@@ -254,6 +292,17 @@ export default function AdminPanel() {
 
           {/* Payouts */}
           <TabsContent value="payouts" className="mt-6">
+            <div className="flex justify-end mb-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => downloadCsv("payouts")}
+                className="rounded-xl"
+                data-testid="export-payouts-button"
+              >
+                <FileDown className="h-4 w-4 mr-1.5" /> Export CSV
+              </Button>
+            </div>
             <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
               <table className="w-full text-sm">
                 <thead className="bg-slate-50 text-slate-500 text-xs uppercase tracking-wider">
@@ -267,9 +316,25 @@ export default function AdminPanel() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100" data-testid="admin-payouts-table">
-                  {payouts.map((p) => (
+                  {payouts.map((p) => {
+                    const userKyc = kyc.find((u) => u.id === p.user_id);
+                    const verified = userKyc?.identity_verified;
+                    return (
                     <tr key={p.payout_id}>
-                      <td className="px-4 py-3 text-slate-900">{p.user_name || p.user_email}</td>
+                      <td className="px-4 py-3 text-slate-900">
+                        <div className="flex items-center gap-2">
+                          <span>{p.user_name || p.user_email}</span>
+                          {verified ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] uppercase font-bold tracking-wider text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded" data-testid={`payout-verified-${p.payout_id}`}>
+                              <ShieldCheck className="h-2.5 w-2.5" /> Verified
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[10px] uppercase font-bold tracking-wider text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded" data-testid={`payout-unverified-${p.payout_id}`}>
+                              <ShieldAlert className="h-2.5 w-2.5" /> Not verified
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-4 py-3 text-slate-600">{p.campaign_title}</td>
                       <td className="px-4 py-3 text-slate-600 text-xs">{p.payout_paypal_email}</td>
                       <td className="px-4 py-3 text-right font-semibold">{fmtUSD(p.amount_requested)}</td>
@@ -308,7 +373,8 @@ export default function AdminPanel() {
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {payouts.length === 0 && !loading && (
                     <tr><td colSpan={6} className="px-4 py-10 text-center text-slate-500">No payout requests.</td></tr>
                   )}
@@ -317,8 +383,126 @@ export default function AdminPanel() {
             </div>
           </TabsContent>
 
+          {/* KYC */}
+          <TabsContent value="kyc" className="mt-6">
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-slate-500 text-xs uppercase tracking-wider">
+                  <tr>
+                    <th className="text-left px-4 py-3">User</th>
+                    <th className="text-left px-4 py-3">Legal name</th>
+                    <th className="text-left px-4 py-3">Document</th>
+                    <th className="text-left px-4 py-3">Status</th>
+                    <th className="text-right px-4 py-3">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100" data-testid="admin-kyc-table">
+                  {kyc.map((u) => (
+                    <tr key={u.id}>
+                      <td className="px-4 py-3">
+                        <p className="font-medium text-slate-900">{u.full_name}</p>
+                        <p className="text-xs text-slate-500">{u.email}</p>
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">{u.kyc_legal_name || "—"}</td>
+                      <td className="px-4 py-3">
+                        {u.kyc_document_path ? (
+                          <a
+                            href={imageUrl(u.kyc_document_path)}
+                            target="_blank"
+                            rel="noreferrer"
+                            data-testid={`kyc-doc-link-${u.id}`}
+                          >
+                            <img
+                              src={imageUrl(u.kyc_document_path)}
+                              alt="ID"
+                              className="h-12 w-16 object-cover rounded-lg border border-slate-200"
+                            />
+                          </a>
+                        ) : (
+                          <span className="text-slate-400 text-xs">No document</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <KycStatusPill status={u.kyc_status} />
+                        {u.kyc_status === "rejected" && u.kyc_rejection_reason && (
+                          <p className="text-[11px] text-red-600 mt-1 max-w-[200px]">{u.kyc_rejection_reason}</p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right space-x-2">
+                        {u.kyc_status === "pending" && (
+                          <>
+                            <Button
+                              size="sm"
+                              onClick={() => reviewKyc(u.id, "verified")}
+                              className="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white"
+                              data-testid={`kyc-verify-${u.id}`}
+                            >
+                              <ShieldCheck className="h-3 w-3 mr-1" /> Verify
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                const reason = window.prompt("Reason for rejection (shared with user):");
+                                if (reason !== null) reviewKyc(u.id, "rejected", reason || "Document unclear. Please resubmit.");
+                              }}
+                              className="rounded-lg"
+                              data-testid={`kyc-reject-${u.id}`}
+                            >
+                              Reject
+                            </Button>
+                          </>
+                        )}
+                        {u.kyc_status === "verified" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              if (window.confirm("Revoke verification?")) {
+                                reviewKyc(u.id, "rejected", "Verification revoked by admin");
+                              }
+                            }}
+                            className="rounded-lg"
+                            data-testid={`kyc-revoke-${u.id}`}
+                          >
+                            Revoke
+                          </Button>
+                        )}
+                        {u.kyc_status === "rejected" && (
+                          <Button
+                            size="sm"
+                            onClick={() => reviewKyc(u.id, "verified")}
+                            className="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white"
+                            data-testid={`kyc-reverify-${u.id}`}
+                          >
+                            Verify
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {kyc.length === 0 && !loading && (
+                    <tr><td colSpan={5} className="px-4 py-10 text-center text-slate-500">No KYC submissions yet.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </TabsContent>
+
+
           {/* Ledger */}
           <TabsContent value="ledger" className="mt-6">
+            <div className="flex justify-end mb-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => downloadCsv("ledger")}
+                className="rounded-xl"
+                data-testid="export-ledger-button"
+              >
+                <FileDown className="h-4 w-4 mr-1.5" /> Export CSV
+              </Button>
+            </div>
             <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
               <table className="w-full text-sm">
                 <thead className="bg-slate-50 text-slate-500 text-xs uppercase tracking-wider">
@@ -463,5 +647,20 @@ function FeePreview({ gross }) {
       <div className="flex justify-between"><span className="text-slate-500">Fundraiser receives</span><span className="font-semibold text-blue-900">{fmt(fundraiserShare)}</span></div>
       <div className="flex justify-between"><span className="text-slate-500">Platform profit (~5%)</span><span className="font-semibold text-emerald-700">{fmt(platformProfit)}</span></div>
     </div>
+  );
+}
+
+
+function KycStatusPill({ status }) {
+  const map = {
+    pending: "bg-amber-50 text-amber-700",
+    verified: "bg-emerald-50 text-emerald-700",
+    rejected: "bg-red-50 text-red-700",
+    none: "bg-slate-100 text-slate-600",
+  };
+  return (
+    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold uppercase tracking-wider ${map[status] || map.none}`}>
+      {status || "none"}
+    </span>
   );
 }
